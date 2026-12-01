@@ -131,7 +131,7 @@ if (typeof email !== "string" || !email.includes("@")) {
 return { data: { email, accepted: true } };
 ```
 
-<Callout type="warning" title="Use errors, not error">
+<Callout type="warning">
 It has to be `errors`, an array, to set the HTTP status. A single `error` object is returned in the body, but the response stays a `200`.
 </Callout>
 
@@ -149,8 +149,8 @@ The panel has three parts:
 
 The test uses the database and read mode of the deployed function, since a test carries no settings of its own.
 
-<Callout type="warning" title="Tests run for real">
-A test can write to your database and call external services.
+<Callout type="warning">
+A test is a real run. It can write to your database and call external services.
 </Callout>
 
 <VideoPlayer src={testVideo} />
@@ -242,7 +242,7 @@ curl --request GET \
   --url 'https://<project-host>/v2/functions/my-function?limit=2'
 ```
 
-<Callout type="note" title="Sending a key to a public function">
+<Callout type="note">
 Sending an `Authorization` header to a public function makes it a different call: it runs as that key's user instead, and a header carrying an invalid key is refused rather than falling back to the default key.
 </Callout>
 
