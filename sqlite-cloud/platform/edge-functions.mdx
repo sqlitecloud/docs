@@ -17,7 +17,7 @@ An Edge Function is your own code, running on the same machines as your data. Qu
 
 You write, test and deploy Edge Functions in the SQLite Cloud dashboard, in **JavaScript**, **TypeScript** or **SQL**. Once deployed, a function can be called over HTTP or WebSocket, or run by a <a href="https://docs.sqlitecloud.io/docs/webhooks" target="_blank">Webhook</a> whenever your data changes.
 
-### Good to know
+## Good to know
 
 - A function is one self-contained file: it cannot import your other files or packages from npm.
 - Your code runs inside the database engine itself. `fetch`, `WebSocket` and the usual web APIs are available.
@@ -30,14 +30,16 @@ You write, test and deploy Edge Functions in the SQLite Cloud dashboard, in **Ja
 
 Open **Edge Functions → Functions** in the dashboard sidebar and click **+** next to the function filter. The form asks for:
 
-- **Name**: part of the function's URL. Lowercase letters, numbers, hyphens and underscores, up to 128 characters.
+- **Name**: part of the function's URL. Lowercase letters, numbers, hyphens and underscores, up to 128 characters. It can't start or end with a hyphen or underscore, or contain two of them in a row.
 - **Language**: JavaScript, TypeScript or SQL.
 - **Database**: the database the function uses by default. Your code can open a different one, and a function that doesn't need a database can run without one.
 - **Linearizable reads** and **Make it public**: both are described under [Configuration](#configuration).
 
 All of these except the name and language can be changed later in the function's **Configuration** tab.
 
-A new function starts with example code that runs against the database you picked. For more, click **Examples** in the top right of the editor. The picker offers complete, runnable examples (querying the database, reading query parameters and a JSON body, using a binding, writing a row, calling an external API, returning a custom error) and only offers the ones your function can run. Inserting an example replaces the code in the editor and fills the Test panel with the request that example expects.
+A new function starts with example code that runs as it is: it queries the database you picked or, if you picked none, echoes the request back.
+
+For more, click **Examples** in the top right of the editor. The picker offers complete, runnable examples: querying the database, reading query parameters and a JSON body, using a binding, echoing the request, choosing the database in code, writing a row, calling an external API and returning a custom error. Examples your language can't express are left out. Examples that need a database or tables your function doesn't have are still listed, with the reason shown, but can't be inserted. Inserting an example replaces the code in the editor and fills the Test panel with the request that example expects.
 
 <VideoPlayer src={createVideo} />
 
@@ -66,7 +68,7 @@ const albums = await connection.sql`SELECT * FROM albums WHERE ArtistId = ${arti
 const tracks = await connection.sql("SELECT * FROM tracks WHERE AlbumId = ? LIMIT ?", albumId, 10);
 
 // Command object
-const count = await connection.sql({ query: "SELECT count(*) AS n FROM albums", parameters: [] });
+const rows = await connection.sql({ query: "SELECT count(*) AS n FROM albums", parameters: [] });
 ```
 
 A `SELECT` resolves with its rows. A write resolves with an object carrying `changes` and `lastID`.
@@ -130,7 +132,7 @@ The **Test** panel sits below the editor and runs the code that is in the editor
 The panel has three parts:
 
 - **Identity**: the user and API key the test runs as. Their permissions decide which queries work. Only users with access to the function's database are listed.
-- **Request**: the method, query parameters and JSON body to send. Leave the method on automatic and an empty body is sent as a `GET`, a filled one as a `POST`. The body is checked as you type.
+- **Request**: the method, query parameters and JSON body to send. Leave the method on **From the body** and an empty body is sent as a `GET`, a filled one as a `POST`. The body is checked as you type.
 - **Response**: the method, status code and duration, then the response itself. When the code fails, you get the error's type, message and stack. If the failing line is in your code, a **Go to line N** button moves the editor's cursor to that line.
 
 The test uses the database and read mode of the deployed function, since a test carries no settings of its own.
@@ -149,17 +151,17 @@ Bindings are named values your functions read when they run: an endpoint, a feat
 
 Manage them on **Edge Functions → Bindings** in the sidebar, or in a function's own **Bindings** tab, which lists exactly what that function reads.
 
-**Two types**
+### Types
 
 - **Config**: the value is stored as-is and shown in the list.
 - **Secret**: the value is never shown again once saved, here or anywhere else in the dashboard. You can replace it, but not read it back.
 
-**Two scopes**
+### Scopes
 
 - **Shared**: every function in the project can read it.
 - **A single function**: belongs to that function alone and wins over a shared binding of the same name. One function can override a project-wide value without affecting the others. The dashboard warns you before you save an override, and the list marks the shared binding it displaces.
 
-**Reading a binding**
+### Reading a binding
 
 - JavaScript and TypeScript: `bindings.MY_BINDING`. A name you have not set reads as `undefined` instead of throwing.
 - SQL: `$bindings::MY_BINDING`. A name you have not set reads as `NULL`, and the query still runs.
@@ -173,7 +175,7 @@ const hasToken = typeof bindings.API_TOKEN === "string" && bindings.API_TOKEN.le
 return { data: { apiHost, apiTokenConfigured: hasToken } };
 ```
 
-Binding names can be up to 64 characters long.
+A binding name starts with a letter or underscore and contains only letters, numbers and underscores, up to 64 characters.
 
 <VideoPlayer src={bindingsVideo} />
 
@@ -191,7 +193,7 @@ A function's **Configuration** tab holds its settings. Changes take effect when 
 
 ## Deploy and Call a Function
 
-**Deploy**, next to the editor's tabs, saves the code and the configuration together and updates the live function immediately. The **Details** tab shows when the function was last deployed and its **Function URL**.
+**Deploy**, next to the editor's tabs, saves the code and the configuration together. After you confirm, the live function is updated immediately. A deploy can't be rolled back automatically. The **Details** tab shows when the function was last deployed and its **Function URL**.
 
 The **cURL** button builds the command that calls the deployed function. It's built from the last deployed version, not from the editor. Choose how the call authenticates, set the method, query parameters and body, and copy the command.
 
@@ -204,18 +206,26 @@ Functions accept `GET` and `POST`. Query parameters arrive in `request.params`, 
 A function that is not public needs an API key in the `Authorization` header:
 
 ```bash
+curl --request GET \
+  --url 'https://<project-host>/v2/functions/my-function?limit=2' \
+  --header 'Authorization: Bearer <your-api-key>'
+```
+
+To send a JSON body, make the call a `POST`:
+
+```bash
 curl --request POST \
-  --url 'https://<project-host>/v2/functions/my-function?limit=3' \
+  --url 'https://<project-host>/v2/functions/my-function' \
   --header 'Authorization: Bearer <your-api-key>' \
   --header 'Content-Type: application/json' \
-  --data-raw '{ "prefix": "a" }'
+  --data-raw '{ "email": "ada@example.com" }'
 ```
 
 A public function is called without the header, and runs as its default key's user:
 
 ```bash
 curl --request GET \
-  --url 'https://<project-host>/v2/functions/my-function?limit=3'
+  --url 'https://<project-host>/v2/functions/my-function?limit=2'
 ```
 
 <Callout type="note">
@@ -224,7 +234,7 @@ Sending an `Authorization` header to a public function makes it a different call
 
 Copy the exact URL from the function's **Details** tab or the **cURL** panel.
 
-The response carries your `data` and a `metadata` object with timings:
+The response carries your `data` and a `metadata` object with timings. For the artists function shown earlier, called with `limit=2`:
 
 ```json
 {
@@ -249,22 +259,36 @@ A <a href="https://docs.sqlitecloud.io/docs/webhooks" target="_blank">Webhook</a
 
 ### Assigning and notifying a support rep on user sign-up
 
-A webhook runs this function when a row is inserted into `customers`. It assigns the new customer a support rep from the same country and posts to Slack. The function's database is the one the webhook watches, and the Slack webhook URL is stored as a **Secret** binding named `SLACK_WEBHOOK_URL`.
+A webhook runs this function when a row is inserted into `customers`. It assigns the new customer a support rep from the same country and posts to Slack.
+
+It assumes:
+
+- the webhook watches the `customers` table and fires on **Insert** only. The function updates `customers` itself, so a webhook that also fires on updates would run it again.
+- the function's database is the one the webhook watches, and that database has a `reps` table you created, with `id`, `name` and `country` columns.
+- the Slack incoming-webhook URL is stored as a **Secret** binding named `SLACK_WEBHOOK_URL`.
 
 ```js
-// The webhook payload: the changed row's primary key comes first in `data`.
-const customerId = request.data.data[0];
+// The webhook payload: the operation, then the changed row's primary key in `data`.
+const { type, data } = request.data;
+if (type !== "insert") {
+  return { data: { skipped: type } };
+}
+const customerId = data[0];
 
 const [customer] = await connection.sql(
   "SELECT * FROM customers WHERE CustomerId = ?",
   customerId
 );
+if (!customer || !customer.Country) {
+  return { data: { assigned: false, reason: "customer or country missing" } };
+}
 
-const reps = await connection.sql`SELECT id, name, country FROM reps`;
-const rep = reps.find(({ country }) => country === customer.Country.toLowerCase());
-
+const [rep] = await connection.sql(
+  "SELECT id, name FROM reps WHERE lower(country) = lower(?) LIMIT 1",
+  customer.Country
+);
 if (!rep) {
-  return { data: { assigned: false } };
+  return { data: { assigned: false, reason: "no rep for this country" } };
 }
 
 await connection.sql(
@@ -273,11 +297,13 @@ await connection.sql(
   customerId
 );
 
-await fetch(bindings.SLACK_WEBHOOK_URL, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ text: `@${rep.name}: new sign-up, ${customer.FirstName} ${customer.LastName}` })
-});
+if (bindings.SLACK_WEBHOOK_URL) {
+  await fetch(bindings.SLACK_WEBHOOK_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: `@${rep.name}: new sign-up, ${customer.FirstName} ${customer.LastName}` })
+  });
+}
 
 return { data: { assigned: true, rep: rep.name } };
 ```
