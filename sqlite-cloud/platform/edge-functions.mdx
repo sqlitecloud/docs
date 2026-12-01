@@ -33,11 +33,11 @@ Open **Edge Functions → Functions** in the dashboard sidebar and click **+** n
 - **Name**: part of the function's URL. Lowercase letters, numbers, hyphens and underscores, up to 128 characters. It can't start or end with a hyphen or underscore, or contain two of them in a row.
 - **Language**: JavaScript, TypeScript or SQL.
 - **Database**: the database the function uses by default. Your code can open a different one, and a function that doesn't need a database can run without one.
-- **Linearizable reads** and **Make it public**: both are described under [Configuration](#configuration).
+- **Linearizable reads** and **Make it public**: both start off, and are described under [Configuration](#configuration).
 
-All of these except the name and language can be changed later in the function's **Configuration** tab.
+The database, linearizable reads and public access can be changed later in the function's **Configuration** tab. The language can't. To rename or delete a function, use the **⋯** menu next to it in the function list. Renaming changes the function's URL, so anything still calling the old one stops working.
 
-A new function starts with example code that runs as it is: it queries the database you picked or, if you picked none, echoes the request back.
+A new function starts with example code that runs as it is: it queries the database you picked or, if you picked none, echoes the request back. A SQL function can't query without a database, so with none picked its starter code lists your databases instead.
 
 For more, click **Examples** in the top right of the editor. The picker offers complete, runnable examples: querying the database, reading query parameters and a JSON body, using a binding, echoing the request, choosing the database in code, writing a row, calling an external API and returning a custom error. Examples your language can't express are left out. Examples that need a database or tables your function doesn't have are still listed, with the reason shown, but can't be inserted. Inserting an example replaces the code in the editor and fills the Test panel with the request that example expects.
 
@@ -79,6 +79,18 @@ The function starts on the database chosen in its configuration. To switch to an
 await connection.sql("USE DATABASE chinook.sqlite");
 const customers = await connection.sql("SELECT * FROM customers LIMIT 10");
 ```
+
+### Writing a SQL function
+
+A SQL function is the query itself, and its result is the response. A query parameter or a field of the JSON body is read as `$` plus its name: `?limit=10` is `$limit`. A name the request doesn't send reads as `NULL`:
+
+```sql
+SELECT Name FROM artists
+ORDER BY Name
+LIMIT coalesce($limit, 10);
+```
+
+A SQL function needs a database: pick one in **Configuration**, or start the code with `USE DATABASE my-database.sqlite;`.
 
 ### Returning a result
 
@@ -131,7 +143,7 @@ The **Test** panel sits below the editor and runs the code that is in the editor
 
 The panel has three parts:
 
-- **Identity**: the user and API key the test runs as. Their permissions decide which queries work. Only users with access to the function's database are listed.
+- **Identity**: the user and API key the test runs as. Their permissions decide which queries work. Only users with access to the function's database are listed. Pick both first: the Request tab and **Run** unlock once they're chosen.
 - **Request**: the method, query parameters and JSON body to send. Leave the method on **From the body** and an empty body is sent as a `GET`, a filled one as a `POST`. The body is checked as you type.
 - **Response**: the method, status code and duration, then the response itself. When the code fails, you get the error's type, message and stack. If the failing line is in your code, a **Go to line N** button moves the editor's cursor to that line.
 
@@ -189,11 +201,13 @@ A function's **Configuration** tab holds its settings. Changes take effect when 
 - **Linearizable reads**: when on, reads always see the most recent write. When off, any node may answer, which is faster but can return slightly stale data.
 - **Make it public**: lets anyone call the function without a key. Every public call runs as the user of the API key you pick, with that user's permissions, and callers never see the key. Pick a key whose user has only the roles the function needs. Public functions are marked **Public** in the function list.
 
+On a public function, changing the database or linearizable reads means choosing the key again, because the saved key can't be reused. **Deploy** stays blocked until you pick one or switch public access off.
+
 ---
 
 ## Deploy and Call a Function
 
-**Deploy**, next to the editor's tabs, saves the code and the configuration together. After you confirm, the live function is updated immediately. A deploy can't be rolled back automatically. The **Details** tab shows when the function was last deployed and its **Function URL**.
+**Deploy**, next to the editor's tabs, saves the code and the configuration together. It's enabled once something has changed. After you confirm, the live function is updated immediately. A deploy can't be rolled back automatically. The **Details** tab shows when the function was last deployed and its **Function URL**.
 
 The **cURL** button builds the command that calls the deployed function. It's built from the last deployed version, not from the editor. Choose how the call authenticates, set the method, query parameters and body, and copy the command.
 
@@ -245,7 +259,7 @@ The response carries your `data` and a `metadata` object with timings. For the a
       { "artist": "Led Zeppelin", "albums": 14 }
     ]
   },
-  "metadata": { "executedMs": 435 }
+  "metadata": { "connectedMs": 42, "executedMs": 45, "elapsedMs": 87 }
 }
 ```
 
