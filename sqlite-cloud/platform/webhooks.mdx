@@ -89,24 +89,19 @@ Webhooks in SQLite Cloud aren't limited to data capture—they can also **trigge
 
 Within an Edge Function, the webhook payload containing the **Change Data Capture** information is directly accessible through the `request.data` variable, which is available by default in all Edge Functions.  
 
+The Slack URL below is read from a **Secret** <a href="https://docs.sqlitecloud.io/docs/edge-functions#bindings" target="_blank">binding</a> named `SLACK_WEBHOOK_URL`, so it never appears in the function's code.
+
 ```js
-// Get secret from database
-const slackWebhookEndpoint = await connection.sql`GET ENV slack_webhook_endpoint`;
+// The change the webhook sent: operation, database, table and the row's primary key.
+const change = request.data;
 
-// Get record sent in body via webhook
-const content = request.data;
+await fetch(bindings.SLACK_WEBHOOK_URL, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ text: `New ${change.type} in ${change.table}: ${JSON.stringify(change.data)}` }),
+});
 
-// Define helpers to assign and notify
-const notifyRep = async ( ) => {
-    await fetch(slackWebhookEndpoint, { body: JSON.stringify({ text: "Discover the Latest Album Releases" +  JSON.stringify(request.data)}), method: 'POST', 'Content-type': 'application/json'  });
-} 
-
-// Call async functions
-await notifyRep();
-
-return {
-    data: 'OK'
-}
+return { data: "OK" };
 ```
 
 This allows developers to build distributed, event-driven applications that react immediately to changes at the edge.
