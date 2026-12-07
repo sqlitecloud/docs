@@ -39,7 +39,7 @@ The database, linearizable reads and public access can be changed later in the f
 
 A new function starts with example code that runs as it is: it queries the database you picked or, if you picked none, echoes the request back. A SQL function can't query without a database, so with none picked its starter code lists your databases instead.
 
-For more, click **Examples** in the top right of the editor. The picker offers complete, runnable examples: querying the database, reading query parameters and a JSON body, using a binding, echoing the request, choosing the database in code, writing a row, calling an external API and returning a custom error. Examples your language can't express are left out. Examples that need a database or tables your function doesn't have are still listed, with the reason shown, but can't be inserted. Inserting an example replaces the code in the editor and fills the Test panel with the request that example expects.
+For more, click **Examples** in the top right of the editor. The picker offers complete, runnable examples: querying the database, reading query parameters and a JSON body, using a binding, echoing the request, choosing the database in code, choosing the database per request, writing a row, calling an external API and returning a custom error. Examples your language can't express are left out. Examples that need a database or tables your function doesn't have are still listed, with the reason shown, but can't be inserted. Inserting an example replaces the code in the editor and fills the Test panel with the request that example expects.
 
 <VideoPlayer src={createVideo} />
 
@@ -80,6 +80,13 @@ await connection.sql("USE DATABASE chinook.sqlite");
 const customers = await connection.sql("SELECT * FROM customers LIMIT 10");
 ```
 
+To open the database the caller names, bind the name with `?` instead of building the command as a string. The caller can then only name a database, not add SQL:
+
+```js
+// { "database": "chinook.sqlite" }
+await connection.sql("USE DATABASE ?", request.data?.database);
+```
+
 ### Writing a SQL function
 
 A SQL function is the query itself, and its result is the response. A query parameter or a field of the JSON body is read as `$` plus its name: `?limit=10` is `$limit`. A name the request doesn't send reads as `NULL`:
@@ -90,7 +97,14 @@ ORDER BY Name
 LIMIT coalesce($limit, 10);
 ```
 
-A SQL function needs a database: pick one in **Configuration**, or start the code with `USE DATABASE my-database.sqlite;`.
+A SQL function needs a database: pick one in **Configuration**, or start the code with `USE DATABASE my-database.sqlite;`. The name can also come from the request, bound as a value like any other: `$database` is the `database` field of the JSON body, or a query parameter of the same name:
+
+```sql
+USE DATABASE $database;
+
+SELECT name FROM sqlite_master
+WHERE type = 'table';
+```
 
 ### Returning a result
 
@@ -221,7 +235,7 @@ A function that is not public needs an API key in the `Authorization` header:
 
 ```bash
 curl --request GET \
-  --url 'https://<project-host>/v2/functions/my-function?limit=2' \
+  --url 'https://<project-id>.<cluster>.gateway.sqlite.cloud/v2/functions/my-function?limit=2' \
   --header 'Authorization: Bearer <your-api-key>'
 ```
 
@@ -229,7 +243,7 @@ To send a JSON body, make the call a `POST`:
 
 ```bash
 curl --request POST \
-  --url 'https://<project-host>/v2/functions/my-function' \
+  --url 'https://<project-id>.<cluster>.gateway.sqlite.cloud/v2/functions/my-function' \
   --header 'Authorization: Bearer <your-api-key>' \
   --header 'Content-Type: application/json' \
   --data-raw '{ "email": "ada@example.com" }'
@@ -239,7 +253,7 @@ A public function is called without the header, and runs as its default key's us
 
 ```bash
 curl --request GET \
-  --url 'https://<project-host>/v2/functions/my-function?limit=2'
+  --url 'https://<project-id>.<cluster>.gateway.sqlite.cloud/v2/functions/my-function?limit=2'
 ```
 
 <Callout type="note">
@@ -278,15 +292,18 @@ A webhook runs this function when a row is inserted into `customers`. It assigns
 It assumes:
 
 - the webhook watches the `customers` table and fires on **Insert** only. The function updates `customers` itself, so a webhook that also fires on updates would run it again.
-- the function's database is the one the webhook watches, and that database has a `reps` table you created, with `id`, `name` and `country` columns.
+- the database the webhook watches has a `reps` table you created, with `id`, `name` and `country` columns, and the function's API key is granted that database.
 - the Slack incoming-webhook URL is stored as a **Secret** binding named `SLACK_WEBHOOK_URL`.
 
 ```js
-// The webhook payload: the operation, then the changed row's primary key in `data`.
-const { type, data } = request.data;
+// The webhook payload: the operation, the database it happened in,
+// then the changed row's primary key in `data`.
+const { type, database, data } = request.data;
 if (type !== "insert") {
   return { data: { skipped: type } };
 }
+// Open the database the webhook watched, bound as a value.
+await connection.sql("USE DATABASE ?", database);
 const customerId = data[0];
 
 const [customer] = await connection.sql(
