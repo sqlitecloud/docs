@@ -1,148 +1,340 @@
 ---
 title: Edge Functions
-description: SQLite Cloud offers powerful edge functions for performant data processing and third-party integrations.
+description: Run your own JavaScript, TypeScript or SQL on the same nodes as your database, and call it over HTTP, WebSocket or from a webhook.
 category: platform
 status: publish
 slug: edge-functions
 ---
 import VideoPlayer from '@commons-components/Video/VideoPlayer.astro';
-import edgeFunctions from '@docs-website-assets/introduction/video/dashboard_edge_functions.mp4';
+import createVideo from '@docs-website-assets/introduction/video/dashboard_edge_functions_create.mp4';
+import testVideo from '@docs-website-assets/introduction/video/dashboard_edge_functions_test.mp4';
+import bindingsVideo from '@docs-website-assets/introduction/video/dashboard_edge_functions_bindings.mp4';
+import deployVideo from '@docs-website-assets/introduction/video/dashboard_edge_functions_deploy.mp4';
 
 import Callout from "@commons-components/Information/Callout.astro";
 
-Edge functions let you define custom logic to run on the same nodes as your database files for ultra-fast performance.
+An Edge Function is your own code, running on the same machines as your data. Queries never leave the machine, so work that would take several round trips from your app takes one.
 
-You can write edge functions directly in the SQLite Cloud dashboard using JavaScript, TypeScript, or SQL. Importing modules is not currently supported.
+You write, test and deploy Edge Functions in the SQLite Cloud dashboard, in **JavaScript**, **TypeScript** or **SQL**. Once deployed, a function can be called over HTTP or WebSocket, or run by a <a href="https://docs.sqlitecloud.io/docs/webhooks" target="_blank">Webhook</a> whenever your data changes.
 
-Edge functions can be called remotely over HTTP or Websockets via API, or triggered by database events via SQLite Cloud <a href="https://docs.sqlitecloud.io/docs/webhooks" target="_blank">Webhooks</a>. Each function runs in an isolated environment using the Bun runtime. 
+## Good to know
 
-Turning on linearizable reads ensures strong consistency, but may introduce some latency. When eventual consistency is sufficient, we recommend leaving linearizable reads off.
+- A function is one self-contained file: it cannot import your other files or packages from npm.
+- Your code runs inside the database engine itself. `fetch`, `WebSocket` and the usual web APIs are available.
+- A call has 60 seconds. Work still running when the function returns, such as an un-awaited `fetch` or a timer, carries on until that same limit, so the caller gets its answer without waiting for it.
+- A function that must always see the latest write needs **linearizable reads**, which add a little latency. Leave them off when slightly stale data is fine.
 
 ---
 
-## Getting Started
+## Create a Function
 
-Use the **Edge Functions panel**  to effortlessly create, deploy, and test Edge Functions directly in the SQLite Cloud dashboard.  
-The editor allows you to choose the language of your function — **JavaScript**, **TypeScript**, or **SQL** — and connect it to the database of your choice.
+Open **Edge Functions → Functions** in the dashboard sidebar and click **+** next to the function filter. The form asks for:
 
-Once deployed, the function can be tested immediately in the dashboard or invoked externally through its Function URL.
+- **Name**: part of the function's URL. Lowercase letters, numbers, hyphens and underscores, up to 128 characters. It can't start or end with a hyphen or underscore, or contain two of them in a row.
+- **Language**: JavaScript, TypeScript or SQL.
+- **Database**: the database the function uses by default. Your code can open a different one, and a function that doesn't need a database can run without one.
+- **Linearizable reads** and **Make it public**: both start off, and are described under [Configuration](#configuration).
 
-<VideoPlayer src={edgeFunctions} />
+The database, linearizable reads and public access can be changed later in the function's **Configuration** tab. The language can't. To rename or delete a function, use the **⋯** menu next to it in the function list. Renaming changes the function's URL, so anything still calling the old one stops working.
 
-#### Note:
-Functions should return a JSON-serializable object with a data field:
+A new function starts with example code that runs as it is: it queries the database you picked or, if you picked none, echoes the request back. A SQL function can't query without a database, so with none picked its starter code lists your databases instead.
+
+For more, click **Examples** in the top right of the editor. The picker offers complete, runnable examples: querying the database, reading query parameters and a JSON body, using a binding, echoing the request, choosing the database in code, choosing the database per request, writing a row, calling an external API and returning a custom error. Examples your language can't express are left out. Examples that need a database or tables your function doesn't have are still listed, with the reason shown, but can't be inserted. Inserting an example replaces the code in the editor and fills the Test panel with the request that example expects.
+
+<VideoPlayer src={createVideo} />
+
+---
+
+## Writing a Function
+
+Your code is the body of an async function: use `await` at the top level and `return` the result. These globals are available:
+
+| Global | What it is |
+| --- | --- |
+| `request` | The call that ran the function. `request.params` holds the query parameters (always strings), `request.data` the parsed JSON body. |
+| `connection` | The function's database. `connection.sql` is its only method. |
+| `bindings` | The values set on the [Bindings](#bindings) page. A name you have not set reads as `undefined`. |
+| `options` | The settings the function was deployed with, such as `options.database`. |
+
+### Querying the database
+
+`connection.sql` can be called in three ways. Values passed as parameters are bound, never concatenated into the SQL, so a caller's input cannot be read as SQL.
+
 ```js
-return {
-  data: {
-    // your return object
-  }
-}
+// Tagged template: interpolated values are bound
+const albums = await connection.sql`SELECT * FROM albums WHERE ArtistId = ${artistId}`;
+
+// Query string with ? placeholders
+const tracks = await connection.sql("SELECT * FROM tracks WHERE AlbumId = ? LIMIT ?", albumId, 10);
+
+// Command object
+const rows = await connection.sql({ query: "SELECT count(*) AS n FROM albums", parameters: [] });
 ```
 
+A `SELECT` resolves with its rows. A write resolves with an object carrying `changes` and `lastID`.
 
+The function starts on the database chosen in its configuration. To switch to another one, run the <a href="https://docs.sqlitecloud.io/docs/database-commands" target="_blank">USE DATABASE command</a>. The switch lasts for that call only. A function can reach only the databases its API key is granted:
 
-<Callout type="note">
-Enabling **linearizable reads** guarantees strong consistency but may introduce additional latency.  
-For most cases, we recommend keeping it disabled to benefit from lower response times.
+```js
+await connection.sql("USE DATABASE chinook.sqlite");
+const customers = await connection.sql("SELECT * FROM customers LIMIT 10");
+```
+
+To open the database the caller names, bind the name with `?` instead of building the command as a string. The caller can then only name a database, not add SQL:
+
+```js
+// { "database": "chinook.sqlite" }
+await connection.sql("USE DATABASE ?", request.data?.database);
+```
+
+### Writing a SQL function
+
+A SQL function is the query itself, and its result is the response. A query parameter or a field of the JSON body is read as `$` plus its name: `?limit=10` is `$limit`. A name the request doesn't send reads as `NULL`:
+
+```sql
+SELECT Name FROM artists
+ORDER BY Name
+LIMIT coalesce($limit, 10);
+```
+
+A SQL function needs a database: pick one in **Configuration**, or start the code with `USE DATABASE my-database.sqlite;`. The name can also come from the request, bound as a value like any other: `$database` is the `database` field of the JSON body, or a query parameter of the same name:
+
+```sql
+USE DATABASE $database;
+
+SELECT name FROM sqlite_master
+WHERE type = 'table';
+```
+
+### Returning a result
+
+Return an object with a `data` field. Everything in it must be JSON-serializable:
+
+```js
+const limit = Number(request.params.limit ?? 10);
+
+const artists = await connection.sql(
+  `SELECT ar.Name AS artist, count(al.AlbumId) AS albums
+   FROM artists ar JOIN albums al ON al.ArtistId = ar.ArtistId
+   GROUP BY ar.ArtistId
+   ORDER BY albums DESC
+   LIMIT ?`,
+  limit
+);
+
+return {
+  data: { count: artists.length, artists }
+};
+```
+
+### Handling errors
+
+A thrown error becomes a `500` response with the error's message. To answer with a status of your own, return an `errors` array instead:
+
+```js
+const email = request.data?.email;
+
+if (typeof email !== "string" || !email.includes("@")) {
+  return {
+    errors: [
+      { status: "400", title: "Invalid request", detail: "Send a JSON body with an 'email' field." }
+    ]
+  };
+}
+
+return { data: { email, accepted: true } };
+```
+
+<Callout type="warning">
+It has to be `errors`, an array, to set the HTTP status. A single `error` object is returned in the body, but the response stays a `200`.
 </Callout>
 
+---
 
-### Function Details
+## Test Before You Deploy
 
-In the **Details** tab you will find key information about your function, including:
+The **Test** panel sits below the editor and runs the code that is in the editor, deployed or not. You can try a change without deploying it, and the deployed function is left untouched. Press **Run**, or **⌘/Ctrl + Enter** in the editor.
 
-- The **last deployment date and time**  
-- The **Function URL**, which you can use to call the function from external applications  
+The panel has three parts:
 
-![Edge Function Details](@docs-website-assets/introduction/dahsboard-edge-function-details.png)
+- **Identity**: the user and API key the test runs as. Their permissions decide which queries work. Only users with access to the function's database are listed. Pick both first: the Request tab and **Run** unlock once they're chosen.
+- **Request**: the method, query parameters and JSON body to send. Leave the method on **From the body** and an empty body is sent as a `GET`, a filled one as a `POST`. The body is checked as you type.
+- **Response**: the method, status code and duration, then the response itself. When the code fails, you get the error's type, message and stack. If the failing line is in your code, a **Go to line N** button moves the editor's cursor to that line.
 
+The test uses the database and read mode of the deployed function, since a test carries no settings of its own.
 
+<Callout type="warning">
+A test is a real run. It can write to your database and call external services.
+</Callout>
 
-### Authorization
-Edge functions that access your SQLite databases must be authorized via API key. 
-
-An API key must be sent in the request url as a query parameter (`?apikey=YOUR_API_KEY`) or as an attribute in the request body (`{ apikey: YOUR_API_KEY }`).
-
-### Execution
-
-Edge functions can be called via HTTP GET and POST methods. You can pass additional values to your edge function in two ways:
-- Query parameters: Accessible via `request.params`
-- Request body: Accessible via `request.data`
+<VideoPlayer src={testVideo} />
 
 ---
 
-## Guides
-### Interacting with your Database
-Use the global `connection` object to access and manipulate your database.
+## Bindings
+
+Bindings are named values your functions read when they run: an endpoint, a feature flag, an API token. Keeping them out of your code means you can change one without editing and redeploying the function.
+
+Manage them on **Edge Functions → Bindings** in the sidebar, or in a function's own **Bindings** tab, which lists exactly what that function reads.
+
+### Types
+
+- **Config**: the value is stored as-is and shown in the list.
+- **Secret**: the value is never shown again once saved, here or anywhere else in the dashboard. You can replace it, but not read it back.
+
+### Scopes
+
+- **Shared**: every function in the project can read it.
+- **A single function**: belongs to that function alone and wins over a shared binding of the same name. One function can override a project-wide value without affecting the others. The dashboard warns you before you save an override, and the list marks the shared binding it displaces.
+
+### Reading a binding
+
+- JavaScript and TypeScript: `bindings.MY_BINDING`. A name you have not set reads as `undefined` instead of throwing.
+- SQL: `$bindings::MY_BINDING`. A name you have not set reads as `NULL`, and the query still runs.
+
 ```js
-const customers = await connection.sql`SELECT * FROM customers;`
-return {
-  data: customers
+const apiHost = bindings.API_HOST ?? "api.example.com";
+
+// Report whether a secret is configured; never return its value.
+const hasToken = typeof bindings.API_TOKEN === "string" && bindings.API_TOKEN.length > 0;
+
+return { data: { apiHost, apiTokenConfigured: hasToken } };
+```
+
+A binding name starts with a letter or underscore and contains only letters, numbers and underscores, up to 64 characters.
+
+<VideoPlayer src={bindingsVideo} />
+
+---
+
+## Configuration
+
+A function's **Configuration** tab holds its settings. Changes take effect when you deploy.
+
+- **Database**: the database the function uses by default.
+- **Linearizable reads**: when on, reads always see the most recent write. When off, any node may answer, which is faster but can return slightly stale data.
+- **Make it public**: lets anyone call the function without a key. Every public call runs as the user of the API key you pick, with that user's permissions, and callers never see the key. Pick a key whose user has only the roles the function needs. Public functions are marked **Public** in the function list.
+
+On a public function, changing the database or linearizable reads means choosing the key again, because the saved key can't be reused. **Deploy** stays blocked until you pick one or switch public access off.
+
+---
+
+## Deploy and Call a Function
+
+**Deploy**, next to the editor's tabs, saves the code and the configuration together. It's enabled once something has changed. After you confirm, the live function is updated immediately. A deploy can't be rolled back automatically. The **Details** tab shows when the function was last deployed and its **Function URL**.
+
+The **cURL** button builds the command that calls the deployed function. It's built from the last deployed version, not from the editor. Choose how the call authenticates, set the method, query parameters and body, and copy the command.
+
+<VideoPlayer src={deployVideo} />
+
+### Calling over HTTP
+
+Functions accept `GET` and `POST`. Query parameters arrive in `request.params`, and a JSON body in `request.data`.
+
+A function that is not public needs an API key in the `Authorization` header:
+
+```bash
+curl --request GET \
+  --url 'https://<project-id>.<cluster>.gateway.sqlite.cloud/v2/functions/my-function?limit=2' \
+  --header 'Authorization: Bearer <your-api-key>'
+```
+
+To send a JSON body, make the call a `POST`:
+
+```bash
+curl --request POST \
+  --url 'https://<project-id>.<cluster>.gateway.sqlite.cloud/v2/functions/my-function' \
+  --header 'Authorization: Bearer <your-api-key>' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{ "email": "ada@example.com" }'
+```
+
+A public function is called without the header, and runs as its default key's user:
+
+```bash
+curl --request GET \
+  --url 'https://<project-id>.<cluster>.gateway.sqlite.cloud/v2/functions/my-function?limit=2'
+```
+
+<Callout type="note">
+Sending an `Authorization` header to a public function makes it a different call: it runs as that key's user instead, and a header carrying an invalid key is refused rather than falling back to the default key.
+</Callout>
+
+Copy the exact URL from the function's **Details** tab or the **cURL** panel.
+
+The response carries your `data` and a `metadata` object with timings. For the artists function shown earlier, called with `limit=2`:
+
+```json
+{
+  "data": {
+    "count": 2,
+    "artists": [
+      { "artist": "Iron Maiden", "albums": 21 },
+      { "artist": "Led Zeppelin", "albums": 14 }
+    ]
+  },
+  "metadata": { "connectedMs": 42, "executedMs": 45, "elapsedMs": 87 }
 }
 ```
 
-Select the database you would like to access from the "Database" dropdown, or select the database you want to use in your SQL query with the <a href="https://docs.sqlitecloud.io/docs/database-commands" target="_blank">USE command</a>.
+### Running from a Webhook
+
+A <a href="https://docs.sqlitecloud.io/docs/webhooks" target="_blank">Webhook</a> can run a function whenever rows change. The change payload arrives in `request.data`.
+
+---
+
+## Example
+
+### Assigning and notifying a support rep on user sign-up
+
+A webhook runs this function when a row is inserted into `customers`. It assigns the new customer a support rep from the same country and posts to Slack.
+
+It assumes:
+
+- the webhook watches the `customers` table and fires on **Insert** only. The function updates `customers` itself, so a webhook that also fires on updates would run it again.
+- the database the webhook watches has a `reps` table you created, with `id`, `name` and `country` columns, and the function's API key is granted that database.
+- the Slack incoming-webhook URL is stored as a **Secret** binding named `SLACK_WEBHOOK_URL`.
 
 ```js
-const customers = await connection.sql`USE DATABASE chinook.sqlite; SELECT * FROM customers;`;
-return {
-  data: customers
+// The webhook payload: the operation, the database it happened in,
+// then the changed row's primary key in `data`.
+const { type, database, data } = request.data;
+if (type !== "insert") {
+  return { data: { skipped: type } };
 }
-```
+// Open the database the webhook watched, bound as a value.
+await connection.sql("USE DATABASE ?", database);
+const customerId = data[0];
 
-### Storing and Accessing Environment Variables
-Environment variables can be accessed and stored with the ENV command. ENV variables are stored in the server settings file and are project-specific.
-Use the following commands to set and read values in your server settings file:
-
-* <a href="https://docs.sqlitecloud.io/docs/settings-commands#list-env" target="_blank">LIST ENV</a>
-* <a href="https://docs.sqlitecloud.io/docs/settings-commands#set-env" target="_blank">SET ENV</a> key VALUE value
-* <a href="https://docs.sqlitecloud.io/docs/settings-commands#get-env" target="_blank">GET ENV</a> key
-* <a href="https://docs.sqlitecloud.io/docs/settings-commands#remove-env" target="_blank">REMOVE ENV</a> key
-
-You can also add environment variables in the UI by navigating to the "Environment Variables" section and clicking the "Create" button.
-
-
-### Handling Errors
-In case of error we return an HTTP error code and a JSON with the error message. Manually throwing an error in your code results in a 500 response. You may also return an error. 
-
-
---- 
-
-## Examples
-
-### Assigning and Notifying a Support Rep on User Sign up
-
-```js
-// Get secret from database
-const slackWebhookEndpoint = await connection.sql`GET ENV slack_webhook_endpoint`;
-
-// Get record sent in body via webhook
-const content = request.data;
-const database = content.database;
-const primaryKey = content.data[0];
-const newCustomer = await connection.sql`USE DATABASE ${database}; SELECT * FROM customers WHERE CustomerId = ${primaryKey};`;
-
-// Sample business logic - assign and notify support rep
-// Get reps from database
-const reps = await connection.sql`SELECT id, name, country FROM reps`;
-const rep = reps.find(({ country }) => country === newCustomer.country.toLowerCase());
-
-// Define helpers to assign and notify
-const assignRep = async (repId, customerId) => await connection.sql`UPDATE customers SET SupportRepId = ${repId} WHERE CustomerId = ${customerId}`;
-const notifyRep = async (repName, customer) => {
-    const message = `@${repName}: New User Sign Up - ${JSON.stringify(customer)}`
-    try {
-        await fetch(slackWebhookEndpoint, { body: JSON.stringify({ text: message }), method: 'POST', 'Content-type': 'application/json'  });
-    } catch (err) {
-        await fetch(slackWebhookEndpoint, { body: JSON.stringify({ text: err }), method: 'POST', 'Content-type': 'application/json'  });
-    }
-} 
-
-// Call async functions
-await assignRep(rep.id, newCustomer.id);
-await notifyRep(rep.name, newCustomer);
-
-return {
-    data: 'OK'
+const [customer] = await connection.sql(
+  "SELECT * FROM customers WHERE CustomerId = ?",
+  customerId
+);
+if (!customer || !customer.Country) {
+  return { data: { assigned: false, reason: "customer or country missing" } };
 }
+
+const [rep] = await connection.sql(
+  "SELECT id, name FROM reps WHERE lower(country) = lower(?) LIMIT 1",
+  customer.Country
+);
+if (!rep) {
+  return { data: { assigned: false, reason: "no rep for this country" } };
+}
+
+await connection.sql(
+  "UPDATE customers SET SupportRepId = ? WHERE CustomerId = ?",
+  rep.id,
+  customerId
+);
+
+if (bindings.SLACK_WEBHOOK_URL) {
+  await fetch(bindings.SLACK_WEBHOOK_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: `@${rep.name}: new sign-up, ${customer.FirstName} ${customer.LastName}` })
+  });
+}
+
+return { data: { assigned: true, rep: rep.name } };
 ```
